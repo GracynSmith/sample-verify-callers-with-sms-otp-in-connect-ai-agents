@@ -1,0 +1,215 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "9d46bf1e-adcf-48e9-bd7e-6abe0c70af51",
+  "Metadata": {
+    "entryPointPosition": { "x": 40, "y": 40 },
+    "ActionMetadata": {
+      "9d46bf1e-adcf-48e9-bd7e-6abe0c70af51": {
+        "position": { "x": 200, "y": 40 },
+        "parameters": {
+          "LambdaFunctionARN": { "displayName": "otp-notify-validate-otp" },
+          "LambdaInvocationAttributes": { "inputCode": { "useDynamic": true } }
+        },
+        "dynamicMetadata": { "inputCode": true }
+      },
+      "b484ea19-084c-4b46-bf5d-24f4c54ab618": {
+        "position": { "x": 460, "y": 40 },
+        "conditions": [],
+        "conditionMetadata": [
+          {
+            "id": "0a1f3c55-3f0e-4a8e-9a43-5b0c6f2d7e11",
+            "operator": { "name": "Equals", "value": "Equals", "shortDisplay": "=" },
+            "value": "VERIFIED"
+          }
+        ]
+      },
+      "b79e7bea-67ea-4242-9f15-18c60ac93feb": { "position": { "x": 720, "y": -160 }, "dynamicParams": [] },
+      "7939f739-7962-4bf0-a568-21f936b2b264": {
+        "position": { "x": 980, "y": -160 },
+        "parameters": {
+          "ProfileRequestData": {
+            "IdentifierName": { "displayName": "Account" },
+            "IdentifierValue": { "useDynamic": true }
+          }
+        },
+        "useDynamic": { "IdentifierName": true, "IdentifierValue": true },
+        "customerProfilesAction": "GetCustomerProfile"
+      },
+      "a92d12b7-8efc-45bd-ad8e-a9cd93089dcf": { "position": { "x": 1240, "y": -260 } },
+      "7ebf1991-f86f-4e76-89f3-3c1ebb61b490": { "position": { "x": 1240, "y": -40 } },
+      "de7d7bc0-dace-447a-b82b-888b4d66071f": { "position": { "x": 720, "y": 160 } },
+      "70bddad9-4e61-4b42-9cd8-8ed2f4ee3358": { "position": { "x": 460, "y": 300 } }
+    },
+    "Annotations": [],
+    "name": "ValidateOTP",
+    "description": "Step 3 of caller verification. The Lambda checks the code the caller reads back against the stored hash and enforces expiry and the attempt cap. On VERIFIED it marks the contact verified, looks up the profile by the account number VerifyCustomer stored on the contact, and returns the account summary. The raw code is never stored or returned.",
+    "status": "published",
+    "settings": {
+      "input": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "inputCode": {
+              "type": "string",
+              "description": "The 6-digit code the caller read back or keyed in, digits only",
+              "pattern": "^\\d{6}$"
+            }
+          },
+          "required": ["inputCode"]
+        }
+      },
+      "resultData": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "otp_status": { "type": "string", "description": "VERIFIED, INVALID, EXPIRED, MAX_ATTEMPTS_EXCEEDED, or FAILED" },
+            "otp_message": { "type": "string", "description": "Result for the agent to relay" },
+            "firstName": { "type": "string", "description": "Only on VERIFIED" },
+            "policyType": { "type": "string", "description": "Only on VERIFIED" },
+            "policyStatus": { "type": "string", "description": "Only on VERIFIED" },
+            "claimNumber": { "type": "string", "description": "Only on VERIFIED; empty when there is no open claim" },
+            "claimStatus": { "type": "string", "description": "Only on VERIFIED; empty when there is no open claim" },
+            "coverageSummary": { "type": "string", "description": "Only on VERIFIED" }
+          },
+          "required": ["otp_status", "otp_message"]
+        }
+      },
+      "transitions": { "results": [] }
+    },
+    "hash": {}
+  },
+  "Actions": [
+    {
+      "Identifier": "9d46bf1e-adcf-48e9-bd7e-6abe0c70af51",
+      "Type": "InvokeLambdaFunction",
+      "Parameters": {
+        "LambdaFunctionARN": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:otp-notify-validate-otp",
+        "InvocationTimeLimitSeconds": "8",
+        "InvocationType": "SYNCHRONOUS",
+        "LambdaInvocationAttributes": { "inputCode": "$.Modules.Input.inputCode" },
+        "ResponseValidation": { "ResponseType": "STRING_MAP" }
+      },
+      "Transitions": {
+        "NextAction": "b484ea19-084c-4b46-bf5d-24f4c54ab618",
+        "Errors": [
+          { "NextAction": "70bddad9-4e61-4b42-9cd8-8ed2f4ee3358", "ErrorType": "NoMatchingError" }
+        ]
+      }
+    },
+    {
+      "Identifier": "b484ea19-084c-4b46-bf5d-24f4c54ab618",
+      "Type": "Compare",
+      "Parameters": { "ComparisonValue": "$.External.status" },
+      "Transitions": {
+        "NextAction": "de7d7bc0-dace-447a-b82b-888b4d66071f",
+        "Conditions": [
+          {
+            "NextAction": "b79e7bea-67ea-4242-9f15-18c60ac93feb",
+            "Condition": { "Operator": "Equals", "Operands": ["VERIFIED"] }
+          }
+        ],
+        "Errors": [
+          { "NextAction": "de7d7bc0-dace-447a-b82b-888b4d66071f", "ErrorType": "NoMatchingCondition" }
+        ]
+      }
+    },
+    {
+      "Identifier": "b79e7bea-67ea-4242-9f15-18c60ac93feb",
+      "Type": "UpdateContactAttributes",
+      "Parameters": {
+        "Attributes": { "otp_status": "VERIFIED" },
+        "TargetContact": "Current"
+      },
+      "Transitions": {
+        "NextAction": "7939f739-7962-4bf0-a568-21f936b2b264",
+        "Errors": [
+          { "NextAction": "7939f739-7962-4bf0-a568-21f936b2b264", "ErrorType": "NoMatchingError" }
+        ]
+      }
+    },
+    {
+      "Identifier": "7939f739-7962-4bf0-a568-21f936b2b264",
+      "Type": "GetCustomerProfile",
+      "Parameters": {
+        "ProfileRequestData": {
+          "IdentifierName": "_account",
+          "IdentifierValue": "$.Attributes.otp_account"
+        },
+        "ProfileResponseData": [
+          "FirstName",
+          "Attributes.policy_type",
+          "Attributes.policy_status",
+          "Attributes.claim_number",
+          "Attributes.claim_status",
+          "Attributes.coverage_summary"
+        ]
+      },
+      "Transitions": {
+        "NextAction": "a92d12b7-8efc-45bd-ad8e-a9cd93089dcf",
+        "Errors": [
+          { "NextAction": "7ebf1991-f86f-4e76-89f3-3c1ebb61b490", "ErrorType": "NoMatchingError" },
+          { "NextAction": "7ebf1991-f86f-4e76-89f3-3c1ebb61b490", "ErrorType": "MultipleFoundError" },
+          { "NextAction": "7ebf1991-f86f-4e76-89f3-3c1ebb61b490", "ErrorType": "NoneFoundError" }
+        ]
+      }
+    },
+    {
+      "Identifier": "a92d12b7-8efc-45bd-ad8e-a9cd93089dcf",
+      "Type": "EndFlowModuleExecution",
+      "Parameters": {
+        "ResultData": {
+          "otp_status": "VERIFIED",
+          "otp_message": "Code verified. You can now share the account details below.",
+          "firstName": "$.Customer.FirstName",
+          "policyType": "$.Customer.Attributes.policy_type",
+          "policyStatus": "$.Customer.Attributes.policy_status",
+          "claimNumber": "$.Customer.Attributes.claim_number",
+          "claimStatus": "$.Customer.Attributes.claim_status",
+          "coverageSummary": "$.Customer.Attributes.coverage_summary"
+        }
+      },
+      "Transitions": {}
+    },
+    {
+      "Identifier": "7ebf1991-f86f-4e76-89f3-3c1ebb61b490",
+      "Type": "EndFlowModuleExecution",
+      "Parameters": {
+        "ResultData": {
+          "otp_status": "VERIFIED",
+          "otp_message": "Code verified, but the account details are not available right now."
+        }
+      },
+      "Transitions": {}
+    },
+    {
+      "Identifier": "de7d7bc0-dace-447a-b82b-888b4d66071f",
+      "Type": "EndFlowModuleExecution",
+      "Parameters": {
+        "ResultData": {
+          "otp_status": "$.External.status",
+          "otp_message": "$.External.message"
+        }
+      },
+      "Transitions": {}
+    },
+    {
+      "Identifier": "70bddad9-4e61-4b42-9cd8-8ed2f4ee3358",
+      "Type": "EndFlowModuleExecution",
+      "Parameters": {
+        "ResultData": {
+          "otp_status": "FAILED",
+          "otp_message": "Verification could not be completed."
+        }
+      },
+      "Transitions": {}
+    }
+  ],
+  "Settings": {
+    "InputParameters": [],
+    "OutputParameters": [],
+    "Transitions": [
+      { "DisplayName": "Success", "ReferenceName": "Success", "Description": "" },
+      { "DisplayName": "Error", "ReferenceName": "Error", "Description": "" }
+    ]
+  }
+}

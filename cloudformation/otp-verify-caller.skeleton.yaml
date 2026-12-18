@@ -1,0 +1,1309 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: 'AI-Agent-Caller-OTP-Verify: Amazon Connect AI agent that verifies a caller with a one-time passcode sent through AWS End User Messaging Notify (CloudFormation version of scripts 01 to 08)'
+# Generated file: built by build_template.py from otp-verify-caller.skeleton.yaml.
+# Every exact-content blob (helper code, OTP Lambda code, flow modules, inbound flow, prompt,
+# seed CSV) is copied from the repository by the generator, not typed by hand.
+# Lines starting with #@@ are generator markers and are replaced in the generated template.
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label:
+          default: 'Required: your Amazon Connect instance and Notify configuration'
+        Parameters:
+          - ConnectInstance
+          - NotifyConfiguration
+      - Label:
+          default: 'Defaults that match the tested scripts (change only if your account differs)'
+        Parameters:
+          - NotifyTemplateId
+          - WorkingQueueName
+          - TtsVoice
+          - TtsEngine
+      - Label:
+          default: 'Optional: claimed phone number for the test call (leave blank to change no number)'
+        Parameters:
+          - PhoneNumber
+      - Label:
+          default: 'Second copy in the same Region (leave blank for the first deployment)'
+        Parameters:
+          - DeploymentSuffix
+    ParameterLabels:
+      ConnectInstance:
+        default: 'Amazon Connect instance ID or ARN (required, used for the test call)'
+      NotifyConfiguration:
+        default: 'Notify configuration ID or ARN (required, sends the code by text message)'
+      NotifyTemplateId:
+        default: 'Notify CODE_VERIFICATION template ID'
+      WorkingQueueName:
+        default: 'Escalation queue name (callers who fail verification go here)'
+      TtsVoice:
+        default: 'Flow voice (matters for the test call)'
+      TtsEngine:
+        default: 'Flow voice engine (matters for the test call)'
+      PhoneNumber:
+        default: 'Claimed phone number to point at the flow, E.164 (matters for the test call)'
+      DeploymentSuffix:
+        default: 'Deployment suffix (blank for the first deployment)'
+Parameters:
+  ConnectInstance:
+    Type: String
+    AllowedPattern: '^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|arn:aws:connect:[a-z0-9-]+:[0-9]{12}:instance/[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$'
+    ConstraintDescription: 'An instance ID (a UUID) or an instance ARN such as arn:aws:connect:us-west-2:123456789012:instance/instance-id.'
+    Description: 'Existing Amazon Connect instance in this Region and account. Customer Profiles must already be enabled on it. Accepts the instance ID or the instance ARN.'
+  NotifyConfiguration:
+    Type: String
+    AllowedPattern: '^[A-Za-z0-9_:/-]+$'
+    ConstraintDescription: 'A Notify configuration ID (nc-...) or its ARN.'
+    Description: 'Existing AWS End User Messaging Notify configuration in this Region (ID or ARN). It must be ACTIVE and able to send to your test phone.'
+  NotifyTemplateId:
+    Type: String
+    Default: 'notify-code-verification-english-001'
+    AllowedPattern: '^[A-Za-z0-9_-]+$'
+    ConstraintDescription: 'Letters, digits, hyphen and underscore only.'
+    Description: 'Notify CODE_VERIFICATION template ID used for the text message.'
+  WorkingQueueName:
+    Type: String
+    Default: 'BasicQueue'
+    MinLength: 1
+    Description: 'Name of an existing standard queue on the instance. The Escalate tool transfers callers to it.'
+  DeploymentSuffix:
+    Type: String
+    Default: ''
+    MaxLength: 5
+    AllowedPattern: '^[a-z0-9]{0,5}$'
+    ConstraintDescription: 'Blank, or 1 to 5 lowercase letters or digits.'
+    Description: 'Blank = first deployment in this Region, a short suffix = each subsequent deployment. The suffix is added to the fixed resource names so a second copy does not collide.'
+  TtsVoice:
+    Type: String
+    Default: 'KATIE'
+    MinLength: 1
+    Description: 'Text-to-speech voice set in the inbound flow (not in the Lex bot, which keeps Joanna).'
+  TtsEngine:
+    Type: String
+    Default: 'connect:agentic'
+    MinLength: 1
+    Description: 'Text-to-speech engine set in the inbound flow, for example connect:agentic or neural.'
+  PhoneNumber:
+    Type: String
+    Default: ''
+    AllowedPattern: '^$|^\+[1-9][0-9]{7,14}$'
+    ConstraintDescription: 'Blank, or a phone number in E.164 format such as +12065550100.'
+    Description: 'Blank = do not touch any phone number. Otherwise a number already claimed on the instance, in E.164. The stack points it at the inbound flow and restores the previous flow when the stack is deleted.'
+Conditions:
+  HasSuffix: !Not [!Equals [!Ref DeploymentSuffix, '']]
+  HasPhoneNumber: !Not [!Equals [!Ref PhoneNumber, '']]
+  InstanceIsArn: !Equals [!Select [0, !Split [':', !Ref ConnectInstance]], 'arn']
+Resources:
+  # ===== A. Helper: one Lambda that serves every Custom:: resource =====
+  HelperLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub ['/aws/lambda/otp-notify-helper${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      RetentionInDays: 30
+  HelperRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub ['otp-notify-helper-role-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Description: 'Helper Lambda role for the AI-Agent-Caller-OTP-Verify stack. Inline policy only, so its permissions outlive the last Delete.'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: helper-access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: HelperLogs
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt HelperLogGroup.Arn
+              # Connect actions that accept the instance (or a child of it) as the resource.
+              - Sid: ConnectInstance
+                Effect: Allow
+                Action:
+                  - connect:DescribeInstance
+                  - connect:ListQueues
+                  - connect:ListIntegrationAssociations
+                  - connect:CreateIntegrationAssociation
+                  - connect:DeleteIntegrationAssociation
+                  - connect:ListLambdaFunctions
+                  - connect:AssociateLambdaFunction
+                  - connect:DisassociateLambdaFunction
+                  - connect:ListContactFlowModules
+                  # CreateAIAgent with module tools calls this with the helper's credentials (live, Dec 2026).
+                  - connect:SearchContactFlowModules
+                  - connect:CreateContactFlowModule
+                  - connect:DescribeContactFlowModule
+                  - connect:UpdateContactFlowModule
+                  - connect:UpdateContactFlowModuleContent
+                  - connect:DeleteContactFlowModule
+                  - connect:CreateContactFlowModuleVersion
+                  - connect:CreateContactFlowModuleAlias
+                  - connect:UpdateContactFlowModuleAlias
+                  - connect:DeleteContactFlowModuleAlias
+                  - connect:ListContactFlowModuleAliases
+                  - connect:CreateSecurityProfile
+                  - connect:UpdateSecurityProfile
+                  - connect:DeleteSecurityProfile
+                  - connect:ListSecurityProfiles
+                  - connect:DescribeSecurityProfile
+                  - connect:AssociateSecurityProfiles
+                  - connect:DisassociateSecurityProfiles
+                  - connect:ListEntitySecurityProfiles
+                  - connect:AssociateBot
+                  - connect:DisassociateBot
+                  - connect:ListBots
+                  - connect:CreateContactFlow
+                  - connect:UpdateContactFlowContent
+                  - connect:DeleteContactFlow
+                  - connect:DescribeContactFlow
+                  - connect:ListContactFlows
+                  - connect:ListFlowAssociations
+                  - connect:AssociatePhoneNumberContactFlow
+                  - connect:DisassociatePhoneNumberContactFlow
+                  - connect:TagResource
+                Resource:
+                  - !Sub ['arn:aws:connect:${AWS::Region}:${AWS::AccountId}:instance/${Id}', {Id: !If [InstanceIsArn, !Select [1, !Split ['instance/', !Ref ConnectInstance]], !Ref ConnectInstance]}]
+                  - !Sub ['arn:aws:connect:${AWS::Region}:${AWS::AccountId}:instance/${Id}/*', {Id: !If [InstanceIsArn, !Select [1, !Split ['instance/', !Ref ConnectInstance]], !Ref ConnectInstance]}]
+                  - !Sub 'arn:aws:connect:${AWS::Region}:${AWS::AccountId}:phone-number/*'
+              # Associate/DisassociateSecurityProfiles also check the ai-agent resource type (Service
+              # Authorization Reference), which is the Q in Connect agent ARN, versions included.
+              # Live, Dec 2026: AccessDenied on every link until this statement was added.
+              - Sid: ConnectAIAgentSecurityProfiles
+                Effect: Allow
+                Action:
+                  - connect:AssociateSecurityProfiles
+                  - connect:DisassociateSecurityProfiles
+                  - connect:ListEntitySecurityProfiles
+                Resource:
+                  - !Sub 'arn:aws:wisdom:${AWS::Region}:${AWS::AccountId}:ai-agent/*'
+              # The Service Authorization Reference lists these two for the phone number resource type
+              # and the list call has no resource type, so they use * (unverified without deploying).
+              - Sid: ConnectPhoneNumbers
+                Effect: Allow
+                Action:
+                  - connect:ListPhoneNumbersV2
+                  - connect:DescribePhoneNumber
+                Resource: '*'
+              # wisdom: and qconnect: are two IAM prefixes for the same Q in Connect API; grant both.
+              - Sid: QConnectScoped
+                Effect: Allow
+                Action:
+                  - wisdom:GetAssistant
+                  - wisdom:DeleteAssistant
+                  - wisdom:CreateAIPrompt
+                  - wisdom:UpdateAIPrompt
+                  - wisdom:DeleteAIPrompt
+                  - wisdom:GetAIPrompt
+                  - wisdom:ListAIPrompts
+                  - wisdom:CreateAIPromptVersion
+                  - wisdom:ListAIPromptVersions
+                  - wisdom:CreateAIAgent
+                  - wisdom:UpdateAIAgent
+                  - wisdom:DeleteAIAgent
+                  - wisdom:GetAIAgent
+                  - wisdom:ListAIAgents
+                  - wisdom:CreateAIAgentVersion
+                  - wisdom:ListAIAgentVersions
+                  - qconnect:GetAssistant
+                  - qconnect:DeleteAssistant
+                  - qconnect:CreateAIPrompt
+                  - qconnect:UpdateAIPrompt
+                  - qconnect:DeleteAIPrompt
+                  - qconnect:GetAIPrompt
+                  - qconnect:ListAIPrompts
+                  - qconnect:CreateAIPromptVersion
+                  - qconnect:ListAIPromptVersions
+                  - qconnect:CreateAIAgent
+                  - qconnect:UpdateAIAgent
+                  - qconnect:DeleteAIAgent
+                  - qconnect:GetAIAgent
+                  - qconnect:ListAIAgents
+                  - qconnect:CreateAIAgentVersion
+                  - qconnect:ListAIAgentVersions
+                Resource:
+                  - !Sub 'arn:aws:wisdom:${AWS::Region}:${AWS::AccountId}:assistant/*'
+                  - !Sub 'arn:aws:wisdom:${AWS::Region}:${AWS::AccountId}:ai-prompt/*/*'
+                  - !Sub 'arn:aws:wisdom:${AWS::Region}:${AWS::AccountId}:ai-agent/*/*'
+                  - !Sub 'arn:aws:qconnect:${AWS::Region}:${AWS::AccountId}:assistant/*'
+                  - !Sub 'arn:aws:qconnect:${AWS::Region}:${AWS::AccountId}:ai-prompt/*/*'
+                  - !Sub 'arn:aws:qconnect:${AWS::Region}:${AWS::AccountId}:ai-agent/*/*'
+              # These three have no resource type to scope to.
+              - Sid: QConnectUnscoped
+                Effect: Allow
+                Action:
+                  - wisdom:CreateAssistant
+                  - wisdom:ListAssistants
+                  - wisdom:TagResource
+                  - qconnect:CreateAssistant
+                  - qconnect:ListAssistants
+                  - qconnect:TagResource
+                Resource: '*'
+              - Sid: CustomerProfiles
+                Effect: Allow
+                Action:
+                  - profile:GetDomain
+                  - profile:PutIntegration
+                  - profile:GetIntegration
+                  - profile:ListIntegrations
+                  - profile:DeleteIntegration
+                  - profile:SearchProfiles
+                Resource: !Sub 'arn:aws:profile:${AWS::Region}:${AWS::AccountId}:*'
+              - Sid: CustomerProfilesList
+                Effect: Allow
+                Action: profile:ListAccountIntegrations
+                Resource: '*'
+              - Sid: AppFlowFlow
+                Effect: Allow
+                Action:
+                  - appflow:StartFlow
+                  - appflow:DescribeFlow
+                  - appflow:DeleteFlow
+                  - appflow:TagResource
+                  - appflow:DescribeFlowExecutionRecords
+                Resource: !Sub ['arn:aws:appflow:${AWS::Region}:${AWS::AccountId}:flow/otp-notify-otp-s3-import${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+              # CreateFlow and UseConnectorProfile have no resource type to scope to.
+              - Sid: AppFlowCreate
+                Effect: Allow
+                Action:
+                  - appflow:CreateFlow
+                  - appflow:UseConnectorProfile
+                Resource: '*'
+              # Customer Profiles validates the import bucket with these caller credentials.
+              - Sid: S3ImportBucket
+                Effect: Allow
+                Action:
+                  - s3:GetBucketPolicy
+                  - s3:ListBucket
+                  - s3:GetBucketLocation
+                  - s3:GetBucketAcl
+                  - s3:ListBucketVersions
+                  - s3:GetObject
+                  - s3:PutObject
+                  - s3:DeleteObject
+                  - s3:DeleteObjectVersion
+                Resource:
+                  - !Sub ['arn:aws:s3:::otp-notify-profile-import-${AWS::AccountId}-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+                  - !Sub ['arn:aws:s3:::otp-notify-profile-import-${AWS::AccountId}-${AWS::Region}${Sfx}/*', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+              - Sid: S3DropBucket
+                Effect: Allow
+                Action:
+                  - s3:ListBucket
+                  - s3:ListBucketVersions
+                  - s3:DeleteObject
+                  - s3:DeleteObjectVersion
+                  - s3:PutBucketNotification
+                  - s3:GetBucketNotification
+                Resource:
+                  - !Sub ['arn:aws:s3:::otp-notify-profile-drop-${AWS::AccountId}-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+                  - !Sub ['arn:aws:s3:::otp-notify-profile-drop-${AWS::AccountId}-${AWS::Region}${Sfx}/*', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+              - Sid: S3ListAllBuckets
+                Effect: Allow
+                Action: s3:ListAllMyBuckets
+                Resource: '*'
+              - Sid: KmsStackKey
+                Effect: Allow
+                Action:
+                  - kms:GenerateDataKey
+                  - kms:Decrypt
+                  - kms:DescribeKey
+                  - kms:CreateGrant
+                  - kms:ListGrants
+                Resource: !GetAtt ProfilesKmsKey.Arn
+              # The Customer Profiles domain may use its own customer managed key, only through the service.
+              - Sid: KmsDomainKeyViaProfiles
+                Effect: Allow
+                Action:
+                  - kms:GenerateDataKey
+                  - kms:Decrypt
+                  - kms:DescribeKey
+                  - kms:CreateGrant
+                  - kms:ListGrants
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    kms:ViaService: !Sub 'profile.${AWS::Region}.amazonaws.com'
+              - Sid: AppIntegrationsEventIntegration
+                Effect: Allow
+                Action:
+                  - app-integrations:CreateEventIntegration
+                  - app-integrations:GetEventIntegration
+                  - app-integrations:DeleteEventIntegration
+                  - app-integrations:ListEventIntegrationAssociations
+                  - app-integrations:TagResource
+                Resource: !Sub ['arn:aws:app-integrations:${AWS::Region}:${AWS::AccountId}:event-integration/otp-notify-profile-pipe-ei${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+              - Sid: AppIntegrationsAssociations
+                Effect: Allow
+                Action:
+                  - app-integrations:CreateEventIntegrationAssociation
+                  - app-integrations:DeleteEventIntegrationAssociation
+                Resource: '*'
+              - Sid: ServiceLinkedRoles
+                Effect: Allow
+                Action: iam:CreateServiceLinkedRole
+                Resource: '*'
+                Condition:
+                  StringEquals:
+                    iam:AWSServiceName:
+                      - app-integrations.amazonaws.com
+                      - profile.amazonaws.com
+                      - appflow.amazonaws.com
+                      - wisdom.amazonaws.com
+              # Linking and unlinking the Q in Connect assistant (Create/DeleteIntegrationAssociation)
+              # makes Amazon Connect edit its own service-linked role's policy with the CALLER's
+              # credentials. Live, Dec 2026: the delete failed "Access denied updating the Amazon
+              # Connect service-linked role" without these. Scoped to the Connect SLR only.
+              - Sid: ConnectServiceLinkedRolePolicy
+                Effect: Allow
+                Action:
+                  - iam:PutRolePolicy
+                  - iam:DeleteRolePolicy
+                  - iam:GetRolePolicy
+                  - iam:AttachRolePolicy
+                  - iam:DetachRolePolicy
+                Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/aws-service-role/connect.amazonaws.com/AWSServiceRoleForAmazonConnect_*'
+              - Sid: EventBridgeListRules
+                Effect: Allow
+                Action: events:ListRules
+                Resource: '*'
+              - Sid: Pipe
+                Effect: Allow
+                Action:
+                  - pipes:CreatePipe
+                  - pipes:DescribePipe
+                  - pipes:UpdatePipe
+                  - pipes:DeletePipe
+                  - pipes:TagResource
+                Resource: !Sub ['arn:aws:pipes:${AWS::Region}:${AWS::AccountId}:pipe/otp-notify-profile-pipe${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+              # Unverified whether CreatePipe needs these from the caller; cheap to include.
+              - Sid: KinesisDescribe
+                Effect: Allow
+                Action:
+                  - kinesis:DescribeStream
+                  - kinesis:DescribeStreamSummary
+                Resource: !Sub ['arn:aws:kinesis:${AWS::Region}:${AWS::AccountId}:stream/otp-notify-profile-stream${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+              - Sid: Lex
+                Effect: Allow
+                Action:
+                  - lex:CreateBot
+                  - lex:DescribeBot
+                  - lex:UpdateBot
+                  - lex:DeleteBot
+                  # DeleteBot on a built bot also checks each part it removes (live, Dec 2026:
+                  # AccessDenied lex:DeleteBotLocale on a bot with a built locale, versions and aliases).
+                  - lex:DeleteBotLocale
+                  - lex:DeleteBotVersion
+                  - lex:DeleteBotAlias
+                  - lex:DeleteBotChannel
+                  - lex:DeleteIntent
+                  - lex:DeleteSlot
+                  - lex:DeleteSlotType
+                  - lex:CreateBotLocale
+                  - lex:DescribeBotLocale
+                  - lex:BuildBotLocale
+                  - lex:CreateIntent
+                  - lex:UpdateIntent
+                  - lex:ListIntents
+                  - lex:CreateBotVersion
+                  - lex:DescribeBotVersion
+                  - lex:CreateBotAlias
+                  - lex:UpdateBotAlias
+                  - lex:DescribeBotAlias
+                  - lex:ListBotAliases
+                  - lex:TagResource
+                  # connect:AssociateBot / DisassociateBot write the bot alias resource policy with the
+                  # caller's credentials (proactive, after two caller-credential gaps in live deploys).
+                  - lex:CreateResourcePolicy
+                  - lex:UpdateResourcePolicy
+                  - lex:DescribeResourcePolicy
+                  - lex:DeleteResourcePolicy
+                Resource:
+                  - !Sub 'arn:aws:lex:${AWS::Region}:${AWS::AccountId}:bot/*'
+                  # lex:CreateBot is authorized against the literal resource bot-alias/* (live, Dec 2026:
+                  # AccessDenied with bot-alias/*/*), and bot-alias/* also covers bot-alias/<bot>/<alias>.
+                  - !Sub 'arn:aws:lex:${AWS::Region}:${AWS::AccountId}:bot-alias/*'
+              # lex:ListBots has no resource type, so it is authorized against arn:aws:lex:<region>:<account>:*
+              # and never matches bot/* (live, Dec 2026: AccessDenied on the leftover-bot lookup before CreateBot).
+              - Sid: LexListBots
+                Effect: Allow
+                Action: lex:ListBots
+                Resource: !Sub 'arn:aws:lex:${AWS::Region}:${AWS::AccountId}:*'
+              - Sid: PassPipeRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub ['arn:aws:iam::${AWS::AccountId}:role/otp-notify-profile-pipe-role-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: pipes.amazonaws.com
+              - Sid: PassLexBotRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub ['arn:aws:iam::${AWS::AccountId}:role/otp-notify-lex-bot-role-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+                Condition:
+                  StringEquals:
+                    iam:PassedToService: lexv2.amazonaws.com
+              # AssociateLambdaFunction adds the Connect invoke grant to the function policy with these credentials.
+              - Sid: LambdaOtpFunctions
+                Effect: Allow
+                Action:
+                  - lambda:AddPermission
+                  - lambda:RemovePermission
+                  - lambda:GetPolicy
+                  - lambda:GetFunction
+                Resource:
+                  - !Sub ['arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:otp-notify-generate-and-send-otp${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+                  - !Sub ['arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:otp-notify-validate-otp${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+              - Sid: NotifyDescribe
+                Effect: Allow
+                Action: sms-voice:DescribeNotifyConfigurations
+                Resource: '*'
+              - Sid: OtpTableDescribe
+                Effect: Allow
+                Action: dynamodb:DescribeTable
+                Resource: !Sub ['arn:aws:dynamodb:${AWS::Region}:${AWS::AccountId}:table/OTP_Store${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+  HelperFunction:
+    Type: AWS::Lambda::Function
+    DependsOn: HelperLogGroup
+    Properties:
+      FunctionName: !Sub ['otp-notify-helper${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Description: 'AI-Agent-Caller-OTP-Verify custom resource helper (one function, one Action per resource)'
+      Runtime: python3.12
+      Handler: index.handler
+      Timeout: 900
+      MemorySize: 256
+      Role: !GetAtt HelperRole.Arn
+      Code:
+        ZipFile: |
+          #@@FILE cloudformation/helper/otp_helper.py@@
+  Discover:
+    Type: Custom::Discover
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: Discover
+      ConnectInstance: !Ref ConnectInstance
+      NotifyConfiguration: !Ref NotifyConfiguration
+      NotifyTemplateId: !Ref NotifyTemplateId
+      WorkingQueueName: !Ref WorkingQueueName
+      DeploymentSuffix: !Ref DeploymentSuffix
+      PhoneNumber: !Ref PhoneNumber
+  # ===== B. OTP store and the two OTP Lambdas =====
+  OtpTable:
+    Type: AWS::DynamoDB::Table
+    DependsOn: Discover
+    Properties:
+      TableName: !Sub ['OTP_Store${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: ContactId
+          AttributeType: S
+      KeySchema:
+        - AttributeName: ContactId
+          KeyType: HASH
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+  GenerateOtpLogGroup:
+    Type: AWS::Logs::LogGroup
+    DependsOn: Discover
+    Properties:
+      LogGroupName: !Sub ['/aws/lambda/otp-notify-generate-and-send-otp${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      RetentionInDays: 30
+  ValidateOtpLogGroup:
+    Type: AWS::Logs::LogGroup
+    DependsOn: Discover
+    Properties:
+      LogGroupName: !Sub ['/aws/lambda/otp-notify-validate-otp${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      RetentionInDays: 30
+  GenerateOtpRole:
+    Type: AWS::IAM::Role
+    DependsOn: Discover
+    Properties:
+      RoleName: !Sub ['otp-notify-generate-role-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: LambdaAssumeRole
+            Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: generate-policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DynamoDBCreateOTPRecord
+                Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt OtpTable.Arn
+              - Sid: NotifySendOTP
+                Effect: Allow
+                Action: sms-voice:SendNotifyTextMessage
+                Resource: '*'
+              - Sid: CloudWatchLogging
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt GenerateOtpLogGroup.Arn
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+  ValidateOtpRole:
+    Type: AWS::IAM::Role
+    DependsOn: Discover
+    Properties:
+      RoleName: !Sub ['otp-notify-validate-role-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: LambdaAssumeRole
+            Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: validate-policy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: DynamoDBReadAndUpdateOTPRecord
+                Effect: Allow
+                Action:
+                  - dynamodb:GetItem
+                  - dynamodb:UpdateItem
+                  - dynamodb:DeleteItem
+                Resource: !GetAtt OtpTable.Arn
+              - Sid: CloudWatchLogging
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt ValidateOtpLogGroup.Arn
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+  GenerateOtpFunction:
+    Type: AWS::Lambda::Function
+    DependsOn:
+      - Discover
+      - GenerateOtpLogGroup
+    Properties:
+      FunctionName: !Sub ['otp-notify-generate-and-send-otp${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Description: 'Generates a six-digit code, stores its hash in DynamoDB and sends the code with Notify'
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Timeout: 15
+      Role: !GetAtt GenerateOtpRole.Arn
+      Environment:
+        Variables:
+          DYNAMODB_OTP_TABLE: !Ref OtpTable
+          NOTIFY_CONFIGURATION_ID: !Ref NotifyConfiguration
+          NOTIFY_TEMPLATE_ID: !Ref NotifyTemplateId
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+      Code:
+        ZipFile: |
+          #@@FILE cloudformation/lambda/generate_and_send_otp.py@@
+  ValidateOtpFunction:
+    Type: AWS::Lambda::Function
+    DependsOn:
+      - Discover
+      - ValidateOtpLogGroup
+    Properties:
+      FunctionName: !Sub ['otp-notify-validate-otp${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Description: 'Checks the code the caller entered against the stored hash (no messaging permission)'
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Timeout: 15
+      Role: !GetAtt ValidateOtpRole.Arn
+      Environment:
+        Variables:
+          DYNAMODB_OTP_TABLE: !Ref OtpTable
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+      Code:
+        ZipFile: |
+          #@@FILE cloudformation/lambda/validate_otp.py@@
+  # ===== C. Customer Profiles batch path: S3 import bucket, AppFlow, seed CSV =====
+  # The stack always creates this key. CloudFormation conditions cannot read a custom resource
+  # output, so whether the domain already has its own key is decided by the AppFlowImport action.
+  ProfilesKmsKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: 'AI-Agent-Caller-OTP-Verify Profiles S3 import (used only when the Customer Profiles domain has no key of its own)'
+      PendingWindowInDays: 7
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AccountAdmin
+            Effect: Allow
+            Principal:
+              AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root'
+            Action: 'kms:*'
+            Resource: '*'
+          - Sid: ProfilesAndAppFlowUse
+            Effect: Allow
+            Principal:
+              Service:
+                - profile.amazonaws.com
+                - appflow.amazonaws.com
+            Action:
+              - 'kms:GenerateDataKey*'
+              - 'kms:Decrypt'
+              - 'kms:Encrypt'
+              - 'kms:DescribeKey'
+            Resource: '*'
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+  ProfilesKmsAlias:
+    Type: AWS::KMS::Alias
+    DependsOn: Discover
+    Properties:
+      AliasName: !Sub ['alias/otp-notify-profiles-import${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      TargetKeyId: !Ref ProfilesKmsKey
+  ProfileObjectType:
+    Type: AWS::CustomerProfiles::ObjectType
+    Properties:
+      DomainName: !GetAtt Discover.ProfilesDomain
+      ObjectTypeName: otp_customer
+      Description: 'Caller OTP verify demo customers'
+      AllowProfileCreation: true
+      ExpirationDays: 366
+      Fields:
+        - Name: AccountNumber
+          ObjectTypeField:
+            Source: _source.AccountNumber
+            Target: _profile.AccountNumber
+            ContentType: STRING
+        - Name: FirstName
+          ObjectTypeField:
+            Source: _source.FirstName
+            Target: _profile.FirstName
+            ContentType: STRING
+        - Name: LastName
+          ObjectTypeField:
+            Source: _source.LastName
+            Target: _profile.LastName
+            ContentType: STRING
+        - Name: BirthDate
+          ObjectTypeField:
+            Source: _source.BirthDate
+            Target: _profile.BirthDate
+            ContentType: STRING
+        - Name: PhoneNumber
+          ObjectTypeField:
+            Source: _source.PhoneNumber
+            Target: _profile.PhoneNumber
+            ContentType: PHONE_NUMBER
+        - Name: EmailAddress
+          ObjectTypeField:
+            Source: _source.EmailAddress
+            Target: _profile.EmailAddress
+            ContentType: EMAIL_ADDRESS
+        - Name: PostalCode
+          ObjectTypeField:
+            Source: _source.PostalCode
+            Target: _profile.Address.PostalCode
+            ContentType: STRING
+        - Name: policy_type
+          ObjectTypeField:
+            Source: _source.policy_type
+            Target: _profile.Attributes.policy_type
+            ContentType: STRING
+        - Name: policy_status
+          ObjectTypeField:
+            Source: _source.policy_status
+            Target: _profile.Attributes.policy_status
+            ContentType: STRING
+        - Name: claim_number
+          ObjectTypeField:
+            Source: _source.claim_number
+            Target: _profile.Attributes.claim_number
+            ContentType: STRING
+        - Name: claim_status
+          ObjectTypeField:
+            Source: _source.claim_status
+            Target: _profile.Attributes.claim_status
+            ContentType: STRING
+        - Name: coverage_summary
+          ObjectTypeField:
+            Source: _source.coverage_summary
+            Target: _profile.Attributes.coverage_summary
+            ContentType: STRING
+      Keys:
+        - Name: account_number
+          ObjectTypeKeyList:
+            - StandardIdentifiers:
+                - UNIQUE
+                - PROFILE
+              FieldNames:
+                - AccountNumber
+  ImportBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: Discover
+    Properties:
+      BucketName: !Sub ['otp-notify-profile-import-${AWS::AccountId}-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+  # AppFlow needs GetObject and ListBucket on BOTH the bucket and bucket/* (narrower is rejected).
+  ImportBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: Discover
+    Properties:
+      Bucket: !Ref ImportBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AppFlowRead
+            Effect: Allow
+            Principal:
+              Service: appflow.amazonaws.com
+            Action:
+              - 's3:GetObject'
+              - 's3:ListBucket'
+            Resource:
+              - !GetAtt ImportBucket.Arn
+              - !Sub '${ImportBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+          - Sid: DenyNonTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt ImportBucket.Arn
+              - !Sub '${ImportBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+  EmptyImportBucket:
+    Type: Custom::EmptyBucket
+    DependsOn: Discover
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: EmptyBucket
+      BucketName: !Ref ImportBucket
+  SeedCsvObject:
+    Type: Custom::S3Object
+    DependsOn:
+      - Discover
+      - EmptyImportBucket
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: PutS3Object
+      BucketName: !Ref ImportBucket
+      Key: sample-otp-profiles.csv
+      ContentType: text/csv
+      Body: |
+        #@@FILE scripts/data/sample-otp-profiles.csv@@
+  AppFlowImport:
+    Type: Custom::AppFlowIntegration
+    DependsOn:
+      - ImportBucketPolicy
+      - SeedCsvObject
+      - ProfileObjectType
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: AppFlowIntegration
+      DomainName: !GetAtt Discover.ProfilesDomain
+      ObjectTypeName: otp_customer
+      FlowName: !Sub ['otp-notify-otp-s3-import${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      FlowDescription: 'Caller OTP verify demo CSV import'
+      BucketName: !Ref ImportBucket
+      BucketPrefix: sample-otp-profiles.csv
+      StackKmsKeyArn: !GetAtt ProfilesKmsKey.Arn
+      DomainKmsKeyArn: !GetAtt Discover.DomainKmsKeyArn
+      Columns:
+        #@@CSVCOLS scripts/data/sample-otp-profiles.csv@@
+  SeedProfileWait:
+    Type: Custom::SeedProfileWait
+    DependsOn: AppFlowImport
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: SeedProfileWait
+      DomainName: !GetAtt Discover.ProfilesDomain
+      AccountNumber: '4482109'
+      FlowName: !Sub ['otp-notify-otp-s3-import${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+  # ===== D. Real-time drop path: S3 drop bucket -> Lambda -> Kinesis -> Pipe -> EventBridge -> Profiles =====
+  ProfileStream:
+    Type: AWS::Kinesis::Stream
+    DependsOn: Discover
+    Properties:
+      Name: !Sub ['otp-notify-profile-stream${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      StreamModeDetails:
+        StreamMode: ON_DEMAND
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+  ProfileEventBus:
+    Type: AWS::Events::EventBus
+    DependsOn: Discover
+    Properties:
+      Name: !Sub ['otp-notify-profile-bus${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+  PipeRole:
+    Type: AWS::IAM::Role
+    DependsOn: Discover
+    Properties:
+      RoleName: !Sub ['otp-notify-profile-pipe-role-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: pipes.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: pipe-access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - kinesis:DescribeStream
+                  - kinesis:DescribeStreamSummary
+                  - kinesis:GetRecords
+                  - kinesis:GetShardIterator
+                  - kinesis:ListShards
+                  - kinesis:ListStreams
+                Resource: !GetAtt ProfileStream.Arn
+              - Effect: Allow
+                Action: events:PutEvents
+                Resource: !GetAtt ProfileEventBus.Arn
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+  ProfilePipe:
+    Type: Custom::Pipe
+    DependsOn: Discover
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: Pipe
+      Name: !Sub ['otp-notify-profile-pipe${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      RoleArn: !GetAtt PipeRole.Arn
+      SourceArn: !GetAtt ProfileStream.Arn
+      TargetArn: !GetAtt ProfileEventBus.Arn
+      InputTemplate: '{"data": <$.data>}'
+      BatchSize: '1'
+      StartingPosition: LATEST
+  ProfileEventIntegration:
+    Type: Custom::EventIntegration
+    DependsOn: Discover
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: EventIntegration
+      Name: !Sub ['otp-notify-profile-pipe-ei${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Description: 'Kinesis data source for otp_customer via the profile pipe'
+      # The source must equal what the pipe stamps on its events: "Pipe <pipe name>".
+      EventFilterSource: !Sub 'Pipe ${ProfilePipe}'
+      EventBridgeBus: !Ref ProfileEventBus
+  # DependsOn AppFlowImport so the two put-integration calls on the domain never overlap.
+  ProfileEventIntegrationLink:
+    Type: AWS::CustomerProfiles::Integration
+    DependsOn:
+      - ProfileObjectType
+      - AppFlowImport
+    Properties:
+      DomainName: !GetAtt Discover.ProfilesDomain
+      Uri: !GetAtt ProfileEventIntegration.Arn
+      ObjectTypeName: otp_customer
+  DropBucket:
+    Type: AWS::S3::Bucket
+    DependsOn: Discover
+    Properties:
+      BucketName: !Sub ['otp-notify-profile-drop-${AWS::AccountId}-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+  DropBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    DependsOn: Discover
+    Properties:
+      Bucket: !Ref DropBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyNonTLS
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt DropBucket.Arn
+              - !Sub '${DropBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+  EmptyDropBucket:
+    Type: Custom::EmptyBucket
+    DependsOn: Discover
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: EmptyBucket
+      BucketName: !Ref DropBucket
+  DropFunctionLogGroup:
+    Type: AWS::Logs::LogGroup
+    DependsOn: Discover
+    Properties:
+      LogGroupName: !Sub ['/aws/lambda/otp-notify-profile-drop-csv${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      RetentionInDays: 30
+  DropFunctionRole:
+    Type: AWS::IAM::Role
+    DependsOn: Discover
+    Properties:
+      RoleName: !Sub ['otp-notify-profile-drop-role-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: drop-access
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt DropFunctionLogGroup.Arn
+              - Effect: Allow
+                Action: s3:GetObject
+                Resource: !Sub '${DropBucket.Arn}/*'
+              - Effect: Allow
+                Action:
+                  - kinesis:PutRecord
+                  - kinesis:PutRecords
+                Resource: !GetAtt ProfileStream.Arn
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+  DropFunction:
+    Type: AWS::Lambda::Function
+    DependsOn:
+      - Discover
+      - DropFunctionLogGroup
+    Properties:
+      FunctionName: !Sub ['otp-notify-profile-drop-csv${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Description: 'Profile Drop: each CSV row becomes one record on the Kinesis stream'
+      Runtime: python3.12
+      Handler: index.lambda_handler
+      Timeout: 60
+      Role: !GetAtt DropFunctionRole.Arn
+      Environment:
+        Variables:
+          STREAM_NAME: !Ref ProfileStream
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+      Code:
+        ZipFile: |
+          #@@FILE cloudformation/lambda/profile_drop_csv.py@@
+  DropFunctionPermission:
+    Type: AWS::Lambda::Permission
+    DependsOn: Discover
+    Properties:
+      FunctionName: !Ref DropFunction
+      Action: lambda:InvokeFunction
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !GetAtt DropBucket.Arn
+  # The trigger is created last so a dropped CSV can never arrive before a running pipe.
+  DropBucketNotification:
+    Type: Custom::BucketNotification
+    DependsOn:
+      - Discover
+      - DropFunctionPermission
+      - EmptyDropBucket
+      - ProfilePipe
+      - ProfileEventIntegrationLink
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: BucketNotification
+      BucketName: !Ref DropBucket
+      LambdaArn: !GetAtt DropFunction.Arn
+      Events:
+        - 's3:ObjectCreated:*'
+      Suffix: .csv
+  # ===== E. Amazon Connect and the AI agent =====
+  LambdaAssociation:
+    Type: Custom::LambdaAssociation
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: LambdaAssociation
+      InstanceId: !GetAtt Discover.InstanceId
+      FunctionArns:
+        - !GetAtt GenerateOtpFunction.Arn
+        - !GetAtt ValidateOtpFunction.Arn
+  ModuleVerifyCustomer:
+    Type: Custom::FlowModuleTool
+    DependsOn: LambdaAssociation
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: FlowModuleTool
+      InstanceId: !GetAtt Discover.InstanceId
+      Name: !Sub ['VerifyCustomer${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Content: |
+        #@@JSON scripts/FlowModuleTools/VerifyCustomer.json module@@
+  ModuleGenerateAndSendOtp:
+    Type: Custom::FlowModuleTool
+    DependsOn: LambdaAssociation
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: FlowModuleTool
+      InstanceId: !GetAtt Discover.InstanceId
+      Name: !Sub ['GenerateAndSendOTP${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Content: !Sub |
+        #@@JSON scripts/FlowModuleTools/GenerateAndSendOTP.json module@@
+  ModuleValidateOtp:
+    Type: Custom::FlowModuleTool
+    DependsOn: LambdaAssociation
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: FlowModuleTool
+      InstanceId: !GetAtt Discover.InstanceId
+      Name: !Sub ['ValidateOTP${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Content: !Sub |
+        #@@JSON scripts/FlowModuleTools/ValidateOTP.json module@@
+  Assistant:
+    Type: Custom::QConnectAssistant
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: QConnectAssistant
+      InstanceId: !GetAtt Discover.InstanceId
+      AssistantId: !GetAtt Discover.AssistantId
+      AssistantName: !Sub ['otp-notify-assistant${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+  AIPrompt:
+    Type: Custom::AIPrompt
+    DependsOn: Discover
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: AIPrompt
+      AssistantId: !GetAtt Assistant.AssistantId
+      Name: !Sub ['otp-notify-otp-verify-prompt${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Description: 'Caller OTP verify self-service orchestration prompt'
+      Text: |
+        #@@FILE scripts/AIAgent/otp-verify-self-service-prompt.yaml@@
+  AIAgentSecurityProfile:
+    Type: Custom::AIAgentSecurityProfile
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: AIAgentSecurityProfile
+      InstanceId: !GetAtt Discover.InstanceId
+      Name: !Sub ['otp-notify-ai-agent-otp${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Description: 'AI agent security profile for the caller OTP verify sample'
+      FlowModuleIds:
+        - !GetAtt ModuleVerifyCustomer.ModuleId
+        - !GetAtt ModuleGenerateAndSendOtp.ModuleId
+        - !GetAtt ModuleValidateOtp.ModuleId
+  # Referencing the security profile here makes CloudFormation delete the agent first. The agent
+  # delete removes every security profile association (unqualified ARN, $SAVED, $LATEST and each
+  # version) so the profile delete that follows is not blocked by ResourceInUseException.
+  AIAgent:
+    Type: Custom::AIAgent
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: AIAgent
+      InstanceId: !GetAtt Discover.InstanceId
+      AssistantId: !GetAtt Assistant.AssistantId
+      Name: !Sub ['otp-notify-otp-verify-agent${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Description: 'Caller OTP verify self-service agent'
+      Locale: en_US
+      PromptRef: !GetAtt AIPrompt.PromptRef
+      SecurityProfileId: !GetAtt AIAgentSecurityProfile.SecurityProfileId
+      ModuleTools:
+        - ToolName: VerifyCustomer
+          ModuleId: !GetAtt ModuleVerifyCustomer.ModuleId
+          ModuleVersion: !GetAtt ModuleVerifyCustomer.Version
+          Instruction: 'Step 1. Call after the caller gives an account number and date of birth. Send accountNumber (digits only) and dateOfBirth in MM-DD-YYYY. Branch on verificationStatus: verified = go to GenerateAndSendOTP; not_found or verification_failed = let the caller try once more, then Escalate.'
+        - ToolName: GenerateAndSendOTP
+          ModuleId: !GetAtt ModuleGenerateAndSendOtp.ModuleId
+          ModuleVersion: !GetAtt ModuleGenerateAndSendOtp.Version
+          Instruction: 'Step 2. Call only after VerifyCustomer returned verified on this call. Takes no input. On SUCCESS tell the caller a six-digit code was texted to the number ending in the last four digits of otp_masked_number, then ask them to enter it on the keypad. On FAILED, Escalate.'
+        - ToolName: ValidateOTP
+          ModuleId: !GetAtt ModuleValidateOtp.ModuleId
+          ModuleVersion: !GetAtt ModuleValidateOtp.Version
+          Instruction: 'Step 3. Call with inputCode = the six digits the caller entered. VERIFIED = the caller is verified; share only the account details this tool returned. INVALID = ask again. EXPIRED or MAX_ATTEMPTS_EXCEEDED = offer one new code via GenerateAndSendOTP, then Escalate.'
+  LexBotRole:
+    Type: AWS::IAM::Role
+    DependsOn: Discover
+    Properties:
+      RoleName: !Sub ['otp-notify-lex-bot-role-${AWS::Region}${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Description: 'Lex bot role for the caller OTP verify sample (Q in Connect AI agent intent)'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lexv2.amazonaws.com
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+          - Sid: LexV2InternalTrustPolicy
+            Effect: Allow
+            Principal:
+              Service: lexv2.aws.internal
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                aws:SourceAccount: !Ref AWS::AccountId
+      Policies:
+        - PolicyName: lex-qinconnect
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: Speech
+                Effect: Allow
+                Action:
+                  - polly:SynthesizeSpeech
+                  - comprehend:DetectSentiment
+                Resource: '*'
+              - Sid: QInConnectAssistantPolicy
+                Effect: Allow
+                Action:
+                  - wisdom:CreateSession
+                  - wisdom:GetAssistant
+                Resource:
+                  - !Sub 'arn:aws:wisdom:${AWS::Region}:${AWS::AccountId}:assistant/${Assistant.AssistantId}'
+                  - !Sub 'arn:aws:wisdom:${AWS::Region}:${AWS::AccountId}:assistant/${Assistant.AssistantId}/*'
+              - Sid: QInConnectSessionsPolicy
+                Effect: Allow
+                Action:
+                  - wisdom:SendMessage
+                  - wisdom:GetNextMessage
+                Resource: !Sub 'arn:aws:wisdom:${AWS::Region}:${AWS::AccountId}:session/${Assistant.AssistantId}/*'
+      Tags:
+        - Key: project
+          Value: otp-verify-sample
+  LexBot:
+    Type: Custom::LexBot
+    DependsOn: AIAgent
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: LexBot
+      InstanceId: !GetAtt Discover.InstanceId
+      # Ends with the first block of the stack ID GUID, which is new for every stack, so a deploy can never
+      # collide with a bot left behind by an earlier failed deploy (live, Dec 2026: 'Bot with name ... already exists').
+      BotName: !Sub
+        - 'otp-notify-otp-verify-bot${Sfx}-${StackFrag}'
+        - Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']
+          StackFrag: !Select [0, !Split ['-', !Select [2, !Split ['/', !Ref 'AWS::StackId']]]]
+      RoleArn: !GetAtt LexBotRole.Arn
+      AssistantArn: !GetAtt Assistant.AssistantArn
+      Locale: en_US
+      AliasName: live
+      VoiceId: Joanna
+      Engine: neural
+  InboundFlow:
+    Type: Custom::ContactFlow
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: ContactFlow
+      InstanceId: !GetAtt Discover.InstanceId
+      Name: !Sub ['OTP-Verify-Inbound-Voice${Sfx}', {Sfx: !If [HasSuffix, !Sub '-${DeploymentSuffix}', '']}]
+      Description: 'Inbound voice flow for the caller OTP verify sample'
+      Type: CONTACT_FLOW
+      Content: !Sub |
+        #@@JSON scripts/ContactFlows/OTP-Verify-Inbound-Voice.json flow@@
+  PhoneAssociation:
+    Type: Custom::PhoneNumberFlow
+    Condition: HasPhoneNumber
+    Properties:
+      ServiceToken: !GetAtt HelperFunction.Arn
+      ServiceTimeout: 900
+      Action: PhoneNumberFlow
+      InstanceId: !GetAtt Discover.InstanceId
+      PhoneNumberId: !GetAtt Discover.PhoneNumberId
+      FlowId: !GetAtt InboundFlow.FlowId
+Outputs:
+  DropBucketName:
+    Description: 'Drop bucket for profile-drop.sh: upload a CSV here to add or change profiles'
+    Value: !Ref DropBucket
+  ImportBucketName:
+    Description: 'Bucket holding the seed CSV that AppFlow imports'
+    Value: !Ref ImportBucket
+  ProfilesDomain:
+    Description: 'Customer Profiles domain of the instance'
+    Value: !GetAtt Discover.ProfilesDomain
+  AIAgentArn:
+    Description: 'AI agent ARN (unqualified)'
+    Value: !GetAtt AIAgent.AgentArn
+  AssistantArn:
+    Description: 'Q in Connect assistant ARN'
+    Value: !GetAtt Assistant.AssistantArn
+  InboundFlowId:
+    Description: 'Inbound voice contact flow ID'
+    Value: !GetAtt InboundFlow.FlowId
+  LexBotAliasArn:
+    Description: 'Lex bot alias ARN used by the inbound flow'
+    Value: !GetAtt LexBot.AliasArn
+  VerifyCustomerModuleId:
+    Description: 'VerifyCustomer flow module ID'
+    Value: !GetAtt ModuleVerifyCustomer.ModuleId
+  GenerateAndSendOtpModuleId:
+    Description: 'GenerateAndSendOTP flow module ID'
+    Value: !GetAtt ModuleGenerateAndSendOtp.ModuleId
+  ValidateOtpModuleId:
+    Description: 'ValidateOTP flow module ID'
+    Value: !GetAtt ModuleValidateOtp.ModuleId
+  PhoneNumberUsed:
+    Description: 'Phone number pointed at the inbound flow'
+    Value: !If [HasPhoneNumber, !Ref PhoneNumber, 'none (not changed)']
+  OtpTableName:
+    Description: 'DynamoDB table holding the hashed one-time codes'
+    Value: !Ref OtpTable
+  InstanceArn:
+    Description: 'Amazon Connect instance ARN'
+    Value: !GetAtt Discover.InstanceArn
+  ProfileDropHint:
+    Description: 'How to add or change a profile: see profile-drop.sh in the cloudformation folder'
+    Value: !Sub 'Copy a CSV with the same columns as data/profile-drop-template.csv to s3://${DropBucket}/ (the Lambda sends each row to Customer Profiles).'

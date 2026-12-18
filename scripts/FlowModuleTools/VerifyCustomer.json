@@ -1,0 +1,208 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "f0f599d4-ab88-4e41-827b-c9176fa762c3",
+  "Metadata": {
+    "entryPointPosition": { "x": 40, "y": 40 },
+    "ActionMetadata": {
+      "f0f599d4-ab88-4e41-827b-c9176fa762c3": {
+        "position": { "x": 200, "y": 40 },
+        "parameters": {
+          "ProfileRequestData": {
+            "IdentifierName": { "displayName": "Account" },
+            "IdentifierValue": { "useDynamic": true }
+          }
+        },
+        "useDynamic": { "IdentifierName": true, "IdentifierValue": true },
+        "customerProfilesAction": "GetCustomerProfile"
+      },
+      "0a72a08a-907d-48ae-ac37-4eb4c5d8db76": {
+        "position": { "x": 460, "y": -160 },
+        "conditions": [],
+        "conditionMetadata": [
+          {
+            "id": "1b8892d3-4925-41b9-8714-b78c1bd625ab",
+            "operator": { "name": "Equals", "value": "Equals", "shortDisplay": "=" },
+            "value": "$.Customer.BirthDate"
+          }
+        ]
+      },
+      "727a56ca-972d-4429-9352-968c338bf868": { "position": { "x": 760, "y": -260 }, "dynamicParams": [] },
+      "4f8d4258-aecb-44df-87d5-33730554b76b": { "position": { "x": 1040, "y": -260 } },
+      "30276a6b-6f70-47f9-80a4-7ae21e9db660": { "position": { "x": 760, "y": 0 }, "dynamicParams": [] },
+      "0f4e6161-29ae-40b8-b6f8-0ac8629bda68": { "position": { "x": 1040, "y": 0 } },
+      "2bff156e-0fa1-4c2d-b00c-b69f74bf4d01": { "position": { "x": 460, "y": 260 }, "dynamicParams": [] },
+      "bd8351ee-bfc4-48d6-8076-f795a954b6e9": { "position": { "x": 760, "y": 260 } }
+    },
+    "Annotations": [],
+    "name": "VerifyCustomer",
+    "description": "Step 1 of caller verification (knowledge check). Looks up the caller's Customer Profile by account number and matches the stated date of birth. On success it stores the verified mobile number, profile ID and account number on the contact for the OTP tools. The phone number is never returned to the AI agent. No Lambda.",
+    "status": "published",
+    "settings": {
+      "input": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "accountNumber": {
+              "type": "string",
+              "description": "Account (policy) number the caller provides, digits only. Example: 4482109"
+            },
+            "dateOfBirth": {
+              "type": "string",
+              "description": "Caller's stated date of birth in MM-DD-YYYY format (convert the spoken date). Example: 03-12-1984"
+            }
+          },
+          "required": ["accountNumber", "dateOfBirth"]
+        }
+      },
+      "resultData": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "verificationStatus": {
+              "type": "string",
+              "description": "verified, not_found, or verification_failed"
+            },
+            "firstName": {
+              "type": "string",
+              "description": "Caller's first name. Only returned when verificationStatus is verified."
+            },
+            "message": {
+              "type": "string",
+              "description": "Result for the agent to relay"
+            }
+          },
+          "required": ["verificationStatus", "message"]
+        }
+      },
+      "transitions": { "results": [] }
+    },
+    "hash": {}
+  },
+  "Actions": [
+    {
+      "Identifier": "f0f599d4-ab88-4e41-827b-c9176fa762c3",
+      "Type": "GetCustomerProfile",
+      "Parameters": {
+        "ProfileRequestData": {
+          "IdentifierName": "_account",
+          "IdentifierValue": "$.Modules.Input.accountNumber"
+        },
+        "ProfileResponseData": ["BirthDate", "PhoneNumber", "FirstName"]
+      },
+      "Transitions": {
+        "NextAction": "0a72a08a-907d-48ae-ac37-4eb4c5d8db76",
+        "Errors": [
+          { "NextAction": "2bff156e-0fa1-4c2d-b00c-b69f74bf4d01", "ErrorType": "NoMatchingError" },
+          { "NextAction": "2bff156e-0fa1-4c2d-b00c-b69f74bf4d01", "ErrorType": "MultipleFoundError" },
+          { "NextAction": "2bff156e-0fa1-4c2d-b00c-b69f74bf4d01", "ErrorType": "NoneFoundError" }
+        ]
+      }
+    },
+    {
+      "Identifier": "0a72a08a-907d-48ae-ac37-4eb4c5d8db76",
+      "Type": "Compare",
+      "Parameters": { "ComparisonValue": "$.Modules.Input.dateOfBirth" },
+      "Transitions": {
+        "NextAction": "30276a6b-6f70-47f9-80a4-7ae21e9db660",
+        "Conditions": [
+          {
+            "NextAction": "727a56ca-972d-4429-9352-968c338bf868",
+            "Condition": { "Operator": "Equals", "Operands": ["$.Customer.BirthDate"] }
+          }
+        ],
+        "Errors": [
+          { "NextAction": "30276a6b-6f70-47f9-80a4-7ae21e9db660", "ErrorType": "NoMatchingCondition" }
+        ]
+      }
+    },
+    {
+      "Identifier": "727a56ca-972d-4429-9352-968c338bf868",
+      "Type": "UpdateContactAttributes",
+      "Parameters": {
+        "Attributes": {
+          "otp_kba": "verified",
+          "otp_verified_phone": "$.Customer.PhoneNumber",
+          "otp_profile_id": "$.Customer.ProfileId",
+          "otp_account": "$.Modules.Input.accountNumber"
+        },
+        "TargetContact": "Current"
+      },
+      "Transitions": {
+        "NextAction": "4f8d4258-aecb-44df-87d5-33730554b76b",
+        "Errors": [
+          { "NextAction": "bd8351ee-bfc4-48d6-8076-f795a954b6e9", "ErrorType": "NoMatchingError" }
+        ]
+      }
+    },
+    {
+      "Identifier": "4f8d4258-aecb-44df-87d5-33730554b76b",
+      "Type": "EndFlowModuleExecution",
+      "Parameters": {
+        "ResultData": {
+          "verificationStatus": "verified",
+          "firstName": "$.Customer.FirstName",
+          "message": "Identity verified. Next, send the one-time passcode."
+        }
+      },
+      "Transitions": {}
+    },
+    {
+      "Identifier": "30276a6b-6f70-47f9-80a4-7ae21e9db660",
+      "Type": "UpdateContactAttributes",
+      "Parameters": {
+        "Attributes": { "otp_kba": "verification_failed" },
+        "TargetContact": "Current"
+      },
+      "Transitions": {
+        "NextAction": "0f4e6161-29ae-40b8-b6f8-0ac8629bda68",
+        "Errors": [
+          { "NextAction": "0f4e6161-29ae-40b8-b6f8-0ac8629bda68", "ErrorType": "NoMatchingError" }
+        ]
+      }
+    },
+    {
+      "Identifier": "0f4e6161-29ae-40b8-b6f8-0ac8629bda68",
+      "Type": "EndFlowModuleExecution",
+      "Parameters": {
+        "ResultData": {
+          "verificationStatus": "verification_failed",
+          "message": "The details provided did not match our records."
+        }
+      },
+      "Transitions": {}
+    },
+    {
+      "Identifier": "2bff156e-0fa1-4c2d-b00c-b69f74bf4d01",
+      "Type": "UpdateContactAttributes",
+      "Parameters": {
+        "Attributes": { "otp_kba": "not_found" },
+        "TargetContact": "Current"
+      },
+      "Transitions": {
+        "NextAction": "bd8351ee-bfc4-48d6-8076-f795a954b6e9",
+        "Errors": [
+          { "NextAction": "bd8351ee-bfc4-48d6-8076-f795a954b6e9", "ErrorType": "NoMatchingError" }
+        ]
+      }
+    },
+    {
+      "Identifier": "bd8351ee-bfc4-48d6-8076-f795a954b6e9",
+      "Type": "EndFlowModuleExecution",
+      "Parameters": {
+        "ResultData": {
+          "verificationStatus": "not_found",
+          "message": "No account was found for the information provided."
+        }
+      },
+      "Transitions": {}
+    }
+  ],
+  "Settings": {
+    "InputParameters": [],
+    "OutputParameters": [],
+    "Transitions": [
+      { "DisplayName": "Success", "ReferenceName": "Success", "Description": "" },
+      { "DisplayName": "Error", "ReferenceName": "Error", "Description": "" }
+    ]
+  }
+}

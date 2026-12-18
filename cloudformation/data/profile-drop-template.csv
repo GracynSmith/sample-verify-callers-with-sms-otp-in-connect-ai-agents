@@ -1,0 +1,2 @@
+AccountNumber,FirstName,LastName,BirthDate,PhoneNumber,EmailAddress,PostalCode,policy_type,policy_status,claim_number,claim_status,coverage_summary
+5550001,Your,Name,03-12-1984,+12065550123,you@example.com,98101,Auto,Active,CLM-5550001,Under review,Full coverage with 500 dollar deductible

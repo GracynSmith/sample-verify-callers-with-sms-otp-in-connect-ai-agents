@@ -1,0 +1,162 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "557fe424-794f-4c59-b445-1db813e4e096",
+  "Metadata": {
+    "entryPointPosition": { "x": 40, "y": 40 },
+    "ActionMetadata": {
+      "557fe424-794f-4c59-b445-1db813e4e096": {
+        "position": { "x": 200, "y": 40 },
+        "conditions": [],
+        "conditionMetadata": [
+          {
+            "id": "7ebf1991-f86f-4e76-89f3-3c1ebb61b490",
+            "operator": { "name": "Equals", "value": "Equals", "shortDisplay": "=" },
+            "value": "verified"
+          }
+        ]
+      },
+      "4b4cb098-7f0b-4b8a-b796-7fb187c0a641": {
+        "position": { "x": 460, "y": -120 },
+        "parameters": {
+          "LambdaFunctionARN": { "displayName": "otp-notify-generate-and-send-otp" },
+          "LambdaInvocationAttributes": { "phoneNumber": { "useDynamic": true } }
+        },
+        "dynamicMetadata": { "phoneNumber": true }
+      },
+      "7e3f2c64-f933-4d5e-89ea-9edaf896c429": {
+        "position": { "x": 720, "y": -120 },
+        "conditions": [],
+        "conditionMetadata": [
+          {
+            "id": "70bddad9-4e61-4b42-9cd8-8ed2f4ee3358",
+            "operator": { "name": "Equals", "value": "Equals", "shortDisplay": "=" },
+            "value": "SUCCESS"
+          }
+        ]
+      },
+      "4439199d-379f-4fd6-bc7b-416e29308475": { "position": { "x": 980, "y": -220 } },
+      "5273da95-0dd4-40ea-b5bd-f25836bf5017": { "position": { "x": 980, "y": 20 } },
+      "b407ff54-3357-4c5e-9959-b2ea6a8c5746": { "position": { "x": 460, "y": 220 } }
+    },
+    "Annotations": [],
+    "name": "GenerateAndSendOTP",
+    "description": "Step 2 of caller verification. Runs only after VerifyCustomer succeeded on this contact. Reads the verified mobile number from the contact (never from the AI agent), then the Lambda generates a 6-digit code, stores only its SHA-256 hash in DynamoDB with a short TTL, and sends it by SMS through AWS End User Messaging Notify. Returns only a masked number.",
+    "status": "published",
+    "settings": {
+      "input": {
+        "schema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      "resultData": {
+        "schema": {
+          "type": "object",
+          "properties": {
+            "otp_status": { "type": "string", "description": "SUCCESS or FAILED" },
+            "otp_masked_number": { "type": "string", "description": "Masked destination number on SUCCESS, for example +1******0101" },
+            "otp_message": { "type": "string", "description": "Result for the agent to relay" }
+          },
+          "required": ["otp_status", "otp_message"]
+        }
+      },
+      "transitions": { "results": [] }
+    },
+    "hash": {}
+  },
+  "Actions": [
+    {
+      "Identifier": "557fe424-794f-4c59-b445-1db813e4e096",
+      "Type": "Compare",
+      "Parameters": { "ComparisonValue": "$.Attributes.otp_kba" },
+      "Transitions": {
+        "NextAction": "b407ff54-3357-4c5e-9959-b2ea6a8c5746",
+        "Conditions": [
+          {
+            "NextAction": "4b4cb098-7f0b-4b8a-b796-7fb187c0a641",
+            "Condition": { "Operator": "Equals", "Operands": ["verified"] }
+          }
+        ],
+        "Errors": [
+          { "NextAction": "b407ff54-3357-4c5e-9959-b2ea6a8c5746", "ErrorType": "NoMatchingCondition" }
+        ]
+      }
+    },
+    {
+      "Identifier": "4b4cb098-7f0b-4b8a-b796-7fb187c0a641",
+      "Type": "InvokeLambdaFunction",
+      "Parameters": {
+        "LambdaFunctionARN": "arn:aws:lambda:<REGION>:<ACCOUNT_ID>:function:otp-notify-generate-and-send-otp",
+        "InvocationTimeLimitSeconds": "8",
+        "InvocationType": "SYNCHRONOUS",
+        "LambdaInvocationAttributes": { "phoneNumber": "$.Attributes.otp_verified_phone" },
+        "ResponseValidation": { "ResponseType": "STRING_MAP" }
+      },
+      "Transitions": {
+        "NextAction": "7e3f2c64-f933-4d5e-89ea-9edaf896c429",
+        "Errors": [
+          { "NextAction": "5273da95-0dd4-40ea-b5bd-f25836bf5017", "ErrorType": "NoMatchingError" }
+        ]
+      }
+    },
+    {
+      "Identifier": "7e3f2c64-f933-4d5e-89ea-9edaf896c429",
+      "Type": "Compare",
+      "Parameters": { "ComparisonValue": "$.External.status" },
+      "Transitions": {
+        "NextAction": "5273da95-0dd4-40ea-b5bd-f25836bf5017",
+        "Conditions": [
+          {
+            "NextAction": "4439199d-379f-4fd6-bc7b-416e29308475",
+            "Condition": { "Operator": "Equals", "Operands": ["SUCCESS"] }
+          }
+        ],
+        "Errors": [
+          { "NextAction": "5273da95-0dd4-40ea-b5bd-f25836bf5017", "ErrorType": "NoMatchingCondition" }
+        ]
+      }
+    },
+    {
+      "Identifier": "4439199d-379f-4fd6-bc7b-416e29308475",
+      "Type": "EndFlowModuleExecution",
+      "Parameters": {
+        "ResultData": {
+          "otp_status": "SUCCESS",
+          "otp_masked_number": "$.External.maskedPhoneNumber",
+          "otp_message": "$.External.message"
+        }
+      },
+      "Transitions": {}
+    },
+    {
+      "Identifier": "5273da95-0dd4-40ea-b5bd-f25836bf5017",
+      "Type": "EndFlowModuleExecution",
+      "Parameters": {
+        "ResultData": {
+          "otp_status": "FAILED",
+          "otp_message": "The code could not be sent."
+        }
+      },
+      "Transitions": {}
+    },
+    {
+      "Identifier": "b407ff54-3357-4c5e-9959-b2ea6a8c5746",
+      "Type": "EndFlowModuleExecution",
+      "Parameters": {
+        "ResultData": {
+          "otp_status": "FAILED",
+          "otp_message": "The caller is not verified yet. Run VerifyCustomer first."
+        }
+      },
+      "Transitions": {}
+    }
+  ],
+  "Settings": {
+    "InputParameters": [],
+    "OutputParameters": [],
+    "Transitions": [
+      { "DisplayName": "Success", "ReferenceName": "Success", "Description": "" },
+      { "DisplayName": "Error", "ReferenceName": "Error", "Description": "" }
+    ]
+  }
+}

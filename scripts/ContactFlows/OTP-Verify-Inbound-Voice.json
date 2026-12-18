@@ -1,0 +1,234 @@
+{
+  "Version": "2019-10-30",
+  "StartAction": "Enable flow logs",
+  "Metadata": {
+    "entryPointPosition": { "x": 104, "y": -50.4 },
+    "ActionMetadata": {
+      "Enable flow logs": { "position": { "x": 89.6, "y": 72 }, "isFriendlyName": true },
+      "Set voice": {
+        "position": { "x": 127.2, "y": 240 },
+        "isFriendlyName": true,
+        "children": [ "Set voice-2BxUhTR7O7" ],
+        "parameters": {
+          "TextToSpeechVoice": { "languageCode": "en-US" },
+          "TextToSpeechEngine": { "voiceProvider": "<TTS_ENGINE>" }
+        },
+        "overrideConsoleVoice": true,
+        "fragments": { "SetContactData": "Set voice-2BxUhTR7O7" },
+        "overrideLanguageAttribute": true
+      },
+      "Set voice-2BxUhTR7O7": { "position": { "x": 127.2, "y": 240 }, "isFriendlyName": true, "dynamicParams": [] },
+      "Set language en-US": { "position": { "x": 182.4, "y": 444.8 }, "isFriendlyName": true, "dynamicParams": [] },
+      "Recording and redacted analytics": { "position": { "x": 236.8, "y": 644.8 }, "isFriendlyName": true },
+      "Create Q in Connect session": {
+        "position": { "x": 451.2, "y": 84 },
+        "isFriendlyName": true,
+        "children": [ "Create Q in Connect session-h5SluEnX2E" ],
+        "fragments": { "SetContactData": "Create Q in Connect session-h5SluEnX2E" }
+      },
+      "Create Q in Connect session-h5SluEnX2E": { "position": { "x": 451.2, "y": 84 }, "isFriendlyName": true, "dynamicParams": [] },
+      "AI agent - verify caller": {
+        "position": { "x": 507.2, "y": 305.6 },
+        "isFriendlyName": true,
+        "parameters": { "LexV2Bot": { "AliasArn": {} } },
+        "dynamicMetadata": {
+          "x-amz-lex:q-in-connect:ai-agent-arn": false,
+          "x-amz-lex:dtmf:end-timeout-ms:*:*": false,
+          "x-amz-lex:audio:start-timeout-ms:*:*": false
+        },
+        "lexV2BotName": "",
+        "conditionMetadata": []
+      },
+      "Escalation message": { "position": { "x": 784, "y": 87.2 }, "isFriendlyName": true },
+      "Which tool ended the AI agent?": {
+        "position": { "x": 781.6, "y": 349.6 },
+        "isFriendlyName": true,
+        "conditions": [],
+        "conditionMetadata": [
+          { "id": "5dc7f072-5a73-4350-aa7d-97b38dbff2eb", "operator": { "name": "Equals", "value": "Equals", "shortDisplay": "=" }, "value": "Complete" },
+          { "id": "068b13f4-4eec-445f-9778-b0144e229cad", "operator": { "name": "Equals", "value": "Equals", "shortDisplay": "=" }, "value": "Escalate" }
+        ]
+      },
+      "Set working queue": { "position": { "x": 1037.6, "y": 93.6 }, "isFriendlyName": true },
+      "Goodbye": { "position": { "x": 1048, "y": 354.4 }, "isFriendlyName": true },
+      "Transfer to queue": { "position": { "x": 1400.8, "y": 99.2 }, "isFriendlyName": true },
+      "Sorry - try again later": { "position": { "x": 1324.8, "y": 321.6 }, "isFriendlyName": true },
+      "Disconnect": { "position": { "x": 1608, "y": 512.8 }, "isFriendlyName": true }
+    },
+    "Annotations": [],
+    "name": "OTP-Verify-Inbound-Voice",
+    "description": "Inbound voice flow for the AI agent caller OTP verify sample. Starts a Q in Connect session and hands the caller to the self-service AI agent, which verifies the caller (VerifyCustomer, GenerateAndSendOTP, ValidateOTP tools) before sharing account details. Escalate goes to the working queue; Complete ends the call.",
+    "type": "contactFlow",
+    "status": "published",
+    "hash": {}
+  },
+  "Actions": [
+    {
+      "Identifier": "Enable flow logs",
+      "Type": "UpdateFlowLoggingBehavior",
+      "Parameters": { "FlowLoggingBehavior": "Enabled" },
+      "Transitions": { "NextAction": "Set voice" }
+    },
+    {
+      "Identifier": "Set voice",
+      "Type": "UpdateContactTextToSpeechVoice",
+      "Parameters": { "TextToSpeechVoice": "<TTS_VOICE>", "TextToSpeechEngine": "<TTS_ENGINE>" },
+      "Transitions": {
+        "NextAction": "Set voice-2BxUhTR7O7",
+        "Errors": [ { "NextAction": "Set language en-US", "ErrorType": "NoMatchingError" } ]
+      }
+    },
+    {
+      "Identifier": "Set voice-2BxUhTR7O7",
+      "Type": "UpdateContactData",
+      "Parameters": { "LanguageCode": "en-US" },
+      "Transitions": {
+        "NextAction": "Set language en-US",
+        "Errors": [ { "NextAction": "Set language en-US", "ErrorType": "NoMatchingError" } ]
+      }
+    },
+    {
+      "Identifier": "Set language en-US",
+      "Type": "UpdateContactData",
+      "Parameters": { "TargetContact": "Current", "LanguageCode": "en-US" },
+      "Transitions": {
+        "NextAction": "Recording and redacted analytics",
+        "Errors": [ { "NextAction": "Recording and redacted analytics", "ErrorType": "NoMatchingError" } ]
+      }
+    },
+    {
+      "Identifier": "Recording and redacted analytics",
+      "Type": "UpdateContactRecordingAndAnalyticsBehavior",
+      "Parameters": {
+        "VoiceBehavior": {
+          "VoiceRecordingBehavior": { "RecordedParticipants": ["Agent", "Customer"], "IVRRecordingBehavior": "Enabled" },
+          "VoiceAnalyticsBehavior": {
+            "Enabled": "True",
+            "AnalyticsLanguages": ["en-US"],
+            "AnalyticsModes": ["RealTime", "AutomatedInteraction"],
+            "ConversationalAnalyticsRedactionConfiguration": {
+              "Enabled": "True",
+              "RedactionMaskMode": "PII",
+              "RedactionEntities": ["PIN", "DATE_TIME", "PHONE", "NAME", "ADDRESS", "EMAIL", "SSN", "BANK_ACCOUNT_NUMBER", "CREDIT_DEBIT_NUMBER"],
+              "RedactionResults": "RedactedOnly"
+            },
+            "SentimentConfiguration": { "Enabled": "True" },
+            "SummaryConfiguration": { "SummaryModes": ["PostContact", "AutomatedInteraction"] }
+          }
+        }
+      },
+      "Transitions": {
+        "NextAction": "Create Q in Connect session",
+        "Errors": [
+          { "NextAction": "Create Q in Connect session", "ErrorType": "NoMatchingError" },
+          { "NextAction": "Create Q in Connect session", "ErrorType": "ChannelMismatch" }
+        ]
+      }
+    },
+    {
+      "Identifier": "Create Q in Connect session",
+      "Type": "CreateWisdomSession",
+      "Parameters": { "WisdomAssistantArn": "<ASSISTANT_ARN>" },
+      "Transitions": {
+        "NextAction": "Create Q in Connect session-h5SluEnX2E",
+        "Errors": [ { "NextAction": "Escalation message", "ErrorType": "NoMatchingError" } ]
+      }
+    },
+    {
+      "Identifier": "Create Q in Connect session-h5SluEnX2E",
+      "Type": "UpdateContactData",
+      "Parameters": { "WisdomSessionArn": "$.Wisdom.SessionArn" },
+      "Transitions": {
+        "NextAction": "AI agent - verify caller",
+        "Errors": [ { "NextAction": "Escalation message", "ErrorType": "NoMatchingError" } ]
+      }
+    },
+    {
+      "Identifier": "AI agent - verify caller",
+      "Type": "ConnectParticipantWithLexBot",
+      "Parameters": {
+        "Text": "Thanks for calling. How can I help you with your policy or claim today?",
+        "LexV2Bot": { "AliasArn": "<LEX_BOT_ALIAS_ARN>" },
+        "LexSessionAttributes": {
+          "x-amz-lex:q-in-connect:ai-agent-arn": "<AI_AGENT_ARN>",
+          "x-amz-lex:dtmf:end-timeout-ms:*:*": "5000",
+          "x-amz-lex:audio:start-timeout-ms:*:*": "15000"
+        }
+      },
+      "Transitions": {
+        "NextAction": "Escalation message",
+        "Errors": [
+          { "NextAction": "Which tool ended the AI agent?", "ErrorType": "NoMatchingCondition" },
+          { "NextAction": "Escalation message", "ErrorType": "NoMatchingError" }
+        ]
+      }
+    },
+    {
+      "Identifier": "Escalation message",
+      "Type": "MessageParticipant",
+      "Parameters": { "SkipWhenDTMFBufferEnabled": "false", "Text": "One moment while I connect you with a member of our team." },
+      "Transitions": {
+        "NextAction": "Set working queue",
+        "Errors": [ { "NextAction": "Set working queue", "ErrorType": "NoMatchingError" } ]
+      }
+    },
+    {
+      "Identifier": "Which tool ended the AI agent?",
+      "Type": "Compare",
+      "Parameters": { "ComparisonValue": "$.Lex.SessionAttributes.Tool" },
+      "Transitions": {
+        "NextAction": "Escalation message",
+        "Conditions": [
+          { "NextAction": "Goodbye", "Condition": { "Operator": "Equals", "Operands": ["Complete"] } },
+          { "NextAction": "Escalation message", "Condition": { "Operator": "Equals", "Operands": ["Escalate"] } }
+        ],
+        "Errors": [ { "NextAction": "Escalation message", "ErrorType": "NoMatchingCondition" } ]
+      }
+    },
+    {
+      "Identifier": "Set working queue",
+      "Type": "UpdateContactTargetQueue",
+      "Parameters": { "QueueId": "<QUEUE_ARN>" },
+      "Transitions": {
+        "NextAction": "Transfer to queue",
+        "Errors": [ { "NextAction": "Sorry - try again later", "ErrorType": "NoMatchingError" } ]
+      }
+    },
+    {
+      "Identifier": "Goodbye",
+      "Type": "MessageParticipant",
+      "Parameters": { "SkipWhenDTMFBufferEnabled": "false", "Text": "Thanks for calling. Goodbye!" },
+      "Transitions": {
+        "NextAction": "Disconnect",
+        "Errors": [ { "NextAction": "Disconnect", "ErrorType": "NoMatchingError" } ]
+      }
+    },
+    {
+      "Identifier": "Transfer to queue",
+      "Type": "TransferContactToQueue",
+      "Parameters": {},
+      "Transitions": {
+        "NextAction": "Disconnect",
+        "Errors": [
+          { "NextAction": "Sorry - try again later", "ErrorType": "QueueAtCapacity" },
+          { "NextAction": "Disconnect", "ErrorType": "NoMatchingError" }
+        ]
+      }
+    },
+    {
+      "Identifier": "Sorry - try again later",
+      "Type": "MessageParticipant",
+      "Parameters": { "SkipWhenDTMFBufferEnabled": "false", "Text": "Sorry, no one is available to take your call right now. Please call back later. Goodbye." },
+      "Transitions": {
+        "NextAction": "Disconnect",
+        "Errors": [ { "NextAction": "Disconnect", "ErrorType": "NoMatchingError" } ]
+      }
+    },
+    {
+      "Identifier": "Disconnect",
+      "Type": "DisconnectParticipant",
+      "Parameters": {},
+      "Transitions": {}
+    }
+  ]
+}

@@ -1,0 +1,6 @@
+AccountNumber,FirstName,LastName,BirthDate,PhoneNumber,EmailAddress,PostalCode,policy_type,policy_status,claim_number,claim_status,coverage_summary
+4482109,Alice,Johnson,03-12-1984,+12065550101,alice.johnson@example.com,98101,Auto,Active,CLM-700101,Under review,Full coverage with 500 dollar deductible
+4482110,Benjamin,Smith,11-02-1979,+12065550102,benjamin.smith@example.com,98102,Home,Active,CLM-700102,Approved,Dwelling and contents with 1000 dollar deductible
+4482111,Charlotte,Davis,07-25-1991,+12065550103,charlotte.davis@example.com,98103,Auto,Active,,,Liability only
+4482112,Daniel,Wilson,01-30-1968,+12065550104,daniel.wilson@example.com,98104,Renters,Lapsed,,,Contents only with 250 dollar deductible
+4482113,Emily,Brown,09-14-2000,+12065550105,emily.brown@example.com,98105,Auto,Active,CLM-700105,Payment issued,Full coverage with 250 dollar deductible
